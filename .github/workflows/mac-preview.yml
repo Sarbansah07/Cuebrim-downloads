@@ -1,0 +1,91 @@
+name: Cuebrim 1.0.36 Mac preview
+on:
+  push:
+    branches: [mac-preview-1036]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify the published desktop source
+        run: |
+          curl --fail --location --retry 2 -o src.zip https://github.com/Sarbansah07/Cuebrim-downloads/releases/download/v1.0.36/Cuebrim-1.0.36-source-with-license.zip
+          echo "3db18052c53c2eca6f0ebb838e3d5bf171b2c14f5c460ba42361976bdffd04d3  src.zip" | shasum -a 256 -c -
+          unzip -q src.zip
+      - name: Build universal application
+        working-directory: Cuebrim-1.0.36
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          node <<'JS'
+          const p = require('./package.json');
+          if(p.version!=='1.0.36') throw Error('Unexpected version');
+          Object.assign(p.build.mac,{identity:null,notarize:false});
+          p.build.extraMetadata.interviewServiceOrigin='https://cuebrim.naukriyan.tech';
+          p.build.publish=null;
+          require('fs').writeFileSync('package.json',JSON.stringify(p,null,2));
+          JS
+          ./node_modules/.bin/electron-builder --mac dir --universal --publish never
+          app=release/mac-universal/Cuebrim.app
+          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/Cuebrim"
+          node -e "const p=JSON.parse(require('@electron/asar').extractFile('release/mac-universal/Cuebrim.app/Contents/Resources/app.asar','package.json'));if(p.version!=='1.0.36'||p.interviewServiceOrigin!=='https://cuebrim.naukriyan.tech')throw Error('Wrong app metadata')"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          mkdir image
+          mv "$app" image/
+          ln -s /Applications image/Applications
+          hdiutil create -srcfolder image -format UDZO -volname 'Cuebrim' ../Cuebrim-Mac-universal-1.0.36.dmg
+          hdiutil verify ../Cuebrim-Mac-universal-1.0.36.dmg
+          shasum -a 256 ../Cuebrim-Mac-universal-1.0.36.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mac-preview
+          path: Cuebrim-Mac-universal-1.0.36.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  launch:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 7
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Mac-preview
+      - name: Mount, verify and launch the packaged app
+        run: |
+          set -euo pipefail
+          uname -m
+          hdiutil attach -readonly -nobrowse Cuebrim-Mac-universal-1.0.36.dmg -mountpoint "$RUNNER_TEMP/disk"
+          ditto "$RUNNER_TEMP/disk/Cuebrim.app" "$RUNNER_TEMP/Cuebrim.app"
+          hdiutil detach "$RUNNER_TEMP/disk"
+          cd "$RUNNER_TEMP"
+          codesign --verify --deep --strict Cuebrim.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Cuebrim.app/Contents/Info.plist)" = '1.0.36'
+          ./Cuebrim.app/Contents/MacOS/Cuebrim > launch.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..35}; do
+            if grep -q 'Window finished loading' launch.log; then
+              sleep 4
+              kill -0 "$pid"
+              if grep -qiE 'uncaught exception|error occurred in the main process|failed to load URL|cannot find module' launch.log; then break; fi
+              echo 'Cuebrim 1.0.36 loaded the window'
+              exit 0
+            fi
+            kill -0 "$pid" || break
+            sleep 1
+          done
+          tail -40 launch.log
+          exit 1
