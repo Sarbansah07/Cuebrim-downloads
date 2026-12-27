@@ -34,7 +34,7 @@ jobs:
           JS
           ./node_modules/.bin/electron-builder --mac dir --universal --publish never
           app=release/mac-universal/Cuebrim.app
-          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/Cuebrim"
+          lipo "$app/Contents/MacOS/Cuebrim" -verify_arch x86_64 arm64
           node -e "const p=JSON.parse(require('@electron/asar').extractFile('release/mac-universal/Cuebrim.app/Contents/Resources/app.asar','package.json'));if(p.version!=='1.0.36'||p.interviewServiceOrigin!=='https://cuebrim.naukriyan.tech')throw Error('Wrong app metadata')"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
